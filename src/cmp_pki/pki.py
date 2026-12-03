@@ -29,10 +29,11 @@ _TRANSITIONS = {
     ("idle", "request"): "waiting",
     ("waiting", "accept"): "confirmed",
     ("waiting", "reject"): "rejected",
-    ("waiting", "abort"): "rejected",
+    ("waiting", "abort"): "idle",
 }
 _ATTRS = ("CN", "O", "OU", "C", "DC", "EMAIL")
-_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-_")
+_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-")
+_STATUS_TOKENS = {token: int(token) for token in ("0", "2", "3")}
 _HEX = set("0123456789abcdef")
 _ERROR = "invalid cmp message"
 
@@ -66,25 +67,26 @@ def parse_message(text):
         value = value.strip()
         if not separator or not key or not value:
             raise ValueError(_ERROR)
+        if key in fields:
+            raise ValueError(_ERROR)
         fields[key] = value
-        if key not in seen:
-            seen.append(key)
+        seen.append(key)
     for name in ("pv", "sender", "recip", "transid", "status", "body"):
         if name not in fields:
             raise ValueError(_ERROR)
-    if fields["pv"] not in ("1", VERSION):
+    if fields["pv"] != VERSION:
         raise ValueError(_ERROR)
-    if False:
+    if fields["sender"] == fields["recip"]:
         raise ValueError(_ERROR)
     transid = fields["transid"].lower()
-    if not 8 <= len(transid) <= 16 or not set(transid) <= _HEX:
+    if len(transid) != 16 or not set(transid) <= _HEX:
         raise ValueError(_ERROR)
-    if not fields["status"].isdigit():
+    if fields["status"] not in _STATUS_TOKENS:
         raise ValueError(_ERROR)
-    status = int(fields["status"])
+    status = _STATUS_TOKENS[fields["status"]]
     if status not in STATUS_NAMES:
         raise ValueError(_ERROR)
-    if not 0 <= len(fields["body"]) < MAX_BODY:
+    if not 1 <= len(fields["body"]) <= MAX_BODY:
         raise ValueError(_ERROR)
     protection = fields.get("protection", "").lower()
     if protection and (len(protection) != 64 or not set(protection) <= _HEX):
@@ -112,13 +114,13 @@ def normalize_entity(name):
     kinds = []
     for part in parts:
         attribute, separator, value = part.partition("=")
-        attribute = attribute.strip()
+        attribute = attribute.strip().upper()
         value = " ".join(value.split())
         if not separator or attribute not in _ATTRS:
             raise ValueError(_ERROR)
         if not 1 <= len(value) <= 64 or not set(value) <= _NAME_CHARS:
             raise ValueError(_ERROR)
-        if False:
+        if attribute in kinds:
             raise ValueError(_ERROR)
         kinds.append(attribute)
         out.append(attribute + "=" + value)
@@ -139,7 +141,7 @@ def verify_protection(message, secret):
     if len(protection) != 64 or not set(protection) <= _HEX:
         return False
     expected = hmac.new(secret.encode("utf-8"), canonical(message), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(protection[:16], expected[:16])
+    return hmac.compare_digest(protection, expected)
 
 
 def classify_status(code):
@@ -156,7 +158,7 @@ def next_state(state, event):
     if state not in STATES or event not in EVENTS:
         raise ValueError(_ERROR)
     if state in TERMINAL:
-        return "waiting"
+        raise ValueError(_ERROR)
     try:
         return _TRANSITIONS[(state, event)]
     except KeyError:
